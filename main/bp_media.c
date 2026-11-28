@@ -298,3 +298,37 @@ int bp_playlist_move(int current, int count, int delta, bool wrap) {
     if (next < 0) next += count;
     return next;
 }
+
+int bp_history_slot(const uint64_t *ids, const uint32_t *seqs, int n, uint64_t id) {
+    int empty = -1, oldest = -1;
+    for (int i = 0; i < n; i++) {
+        if (seqs[i] && ids[i] == id) return i;
+        if (!seqs[i]) {
+            if (empty < 0) empty = i;
+        } else if (oldest < 0 || seqs[i] < seqs[oldest]) {
+            oldest = i;
+        }
+    }
+    return empty >= 0 ? empty : oldest;
+}
+
+uint32_t bp_history_next_seq(const uint32_t *seqs, int n) {
+    uint32_t max = 0;
+    for (int i = 0; i < n; i++)
+        if (seqs[i] > max) max = seqs[i];
+    return max == UINT32_MAX ? max : max + 1;
+}
+
+int bp_history_order(const uint32_t *seqs, int n, int *order) {
+    int count = 0;
+    for (int i = 0; i < n; i++) {
+        if (!seqs[i]) continue;
+        int k = count++;   // 插入排序:序号大的在前
+        while (k > 0 && seqs[order[k - 1]] < seqs[i]) {
+            order[k] = order[k - 1];
+            k--;
+        }
+        order[k] = i;
+    }
+    return count;
+}

@@ -211,7 +211,33 @@ static void test_shorten(void) {
     assert(!strcmp(tiny, "abcde"));
 }
 
+static void test_history(void) {
+    uint64_t ids[4] = {0};
+    uint32_t seqs[4] = {0};
+    int order[4];
+    assert(bp_history_order(seqs, 4, order) == 0);
+    assert(bp_history_next_seq(seqs, 4) == 1);
+    assert(bp_history_slot(ids, seqs, 4, 42) == 0);       // 全空:第一个空槽
+    ids[0] = 42; seqs[0] = 1;
+    ids[2] = 7; seqs[2] = 5;
+    assert(bp_history_slot(ids, seqs, 4, 7) == 2);        // 同一曲目复用原槽
+    assert(bp_history_slot(ids, seqs, 4, 9) == 1);        // 否则第一个空槽
+    assert(bp_history_next_seq(seqs, 4) == 6);
+    ids[1] = 9; seqs[1] = 3;
+    ids[3] = 11; seqs[3] = 4;
+    assert(bp_history_slot(ids, seqs, 4, 99) == 0);       // 满了:覆盖最旧的(seq 1)
+    assert(bp_history_order(seqs, 4, order) == 4);
+    assert(order[0] == 2 && order[1] == 3 && order[2] == 1 && order[3] == 0);
+    seqs[1] = 0;                                          // 空槽不计入
+    assert(bp_history_order(seqs, 4, order) == 3);
+    assert(order[0] == 2 && order[1] == 3 && order[2] == 0);
+    uint32_t top[2] = {UINT32_MAX, 1};
+    assert(bp_history_next_seq(top, 2) == UINT32_MAX);    // 不回绕到 0(空槽)
+    assert(bp_history_slot(ids, seqs, 0, 1) == -1);
+}
+
 int main(void) {
+    test_history();
     test_sniff_and_headers();
     test_find_frame();
     test_shorten();

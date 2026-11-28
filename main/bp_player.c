@@ -46,6 +46,8 @@
 typedef enum {
     CMD_PLAY,
     CMD_PLAY_LAST,
+    CMD_PLAY_HISTORY,
+    CMD_FORGET,
     CMD_NEXT,
     CMD_PREV,
     CMD_STOP,
@@ -96,6 +98,7 @@ static int s_pending_count, s_pending_index;
 static bp_list_req_t s_pending_req;
 static bool s_pending_has_more;
 static uint32_t s_pending_next_start;
+static uint64_t s_pending_hist_id;                  // CMD_PLAY_HISTORY 携带的曲目
 
 static bp_player_info_t s_info;
 static volatile bool s_paused;
@@ -857,6 +860,8 @@ typedef struct {
 
 static last_play_t s_last_saved;
 
+static void remember_history(const last_play_t *lp, const bp_file_t *f);
+
 static void remember_last(const bp_file_t *f) {
     last_play_t lp;
     memset(&lp, 0, sizeof(lp));   // 含填充字节,便于 memcmp
@@ -870,6 +875,7 @@ static void remember_last(const bp_file_t *f) {
     if (nvs_open(LAST_NS, NVS_READWRITE, &h) != ESP_OK) return;
     if (nvs_set_blob(h, "pos", &lp, sizeof(lp)) == ESP_OK && nvs_commit(h) == ESP_OK) s_last_saved = lp;
     nvs_close(h);
+    remember_history(&lp, f);
 }
 
 static bool load_last(last_play_t *lp) {
@@ -881,6 +887,93 @@ static bool load_last(last_play_t *lp) {
     nvs_close(h);
     lp->dir[sizeof(lp->dir) - 1] = '\0';
     return ok && lp->source <= BP_SRC_ALL_AUDIO;
+}
+
+// ---- 播放记录:最近 BP_HISTORY_MAX 首(同一曲目只留最新一条),每条一个 NVS 键 h0..h7 --------
+// 每首新曲目开始时只改写一个槽位(约 420 字节),不必每次重写整张表。
+typedef struct {
+    uint32_t seq;          // 越大越新;0 = 空槽
+    last_play_t pos;       // 重新载入用:所在列表的那一页 + 曲目
+    char name[BP_NAME_MAX];
+    char folder[BP_FOLDER_MAX];
+} hist_entry_t;
+
+static uint64_t s_hist_ids[BP_HISTORY_MAX];   // 槽位索引缓存,只在 ctrl 任务里使用
+static uint32_t s_hist_seqs[BP_HISTORY_MAX];
+static bool s_hist_loaded;
+
+static void hist_key(int slot, char key[4]) {
+    key[0] = 'h';
+    key[1] = (char)('0' + slot);
+    key[2] = '\0';
+}
+
+static bool hist_read(nvs_handle_t h, int slot, hist_entry_t *e) {
+    char key[4];
+    hist_key(slot, key);
+    size_t len = sizeof(*e);
+    memset(e, 0, sizeof(*e));
+    if (nvs_get_blob(h, key, e, &len) != ESP_OK || len != sizeof(*e)) return false;
+    e->pos.dir[sizeof(e->pos.dir) - 1] = '\0';
+    e->name[sizeof(e->name) - 1] = '\0';
+    e->folder[sizeof(e->folder) - 1] = '\0';
+    return e->seq != 0 && e->pos.source <= BP_SRC_ALL_AUDIO;
+}
+
+static void hist_load_index(nvs_handle_t h) {
+    if (s_hist_loaded) return;
+    hist_entry_t e;
+    for (int i = 0; i < BP_HISTORY_MAX; i++) {
+        bool ok = hist_read(h, i, &e);
+        s_hist_seqs[i] = ok ? e.seq : 0;
+        s_hist_ids[i] = ok ? e.pos.fs_id : 0;
+    }
+    s_hist_loaded = true;
+}
+
+static void remember_history(const last_play_t *lp, const bp_file_t *f) {
+    nvs_handle_t h;
+    if (nvs_open(LAST_NS, NVS_READWRITE, &h) != ESP_OK) return;
+    hist_load_index(h);
+    int slot = bp_history_slot(s_hist_ids, s_hist_seqs, BP_HISTORY_MAX, f->fs_id);
+    hist_entry_t e;
+    memset(&e, 0, sizeof(e));
+    e.seq = bp_history_next_seq(s_hist_seqs, BP_HISTORY_MAX);
+    e.pos = *lp;
+    strlcpy(e.name, f->name, sizeof(e.name));
+    strlcpy(e.folder, f->folder, sizeof(e.folder));
+    char key[4];
+    hist_key(slot, key);
+    if (nvs_set_blob(h, key, &e, sizeof(e)) == ESP_OK && nvs_commit(h) == ESP_OK) {
+        s_hist_seqs[slot] = e.seq;
+        s_hist_ids[slot] = f->fs_id;
+    }
+    nvs_close(h);
+}
+
+// 按曲目找记录(ctrl 任务)。
+static bool hist_find(uint64_t fs_id, hist_entry_t *out) {
+    nvs_handle_t h;
+    if (nvs_open(LAST_NS, NVS_READONLY, &h) != ESP_OK) return false;
+    hist_load_index(h);
+    bool found = false;
+    for (int i = 0; i < BP_HISTORY_MAX && !found; i++)
+        if (s_hist_seqs[i] && s_hist_ids[i] == fs_id) found = hist_read(h, i, out);
+    nvs_close(h);
+    return found;
+}
+
+static void forget_all(void) {
+    nvs_handle_t h;
+    if (nvs_open(LAST_NS, NVS_READWRITE, &h) == ESP_OK) {
+        if (nvs_erase_all(h) == ESP_OK) nvs_commit(h);
+        nvs_close(h);
+    }
+    memset(s_hist_ids, 0, sizeof(s_hist_ids));
+    memset(s_hist_seqs, 0, sizeof(s_hist_seqs));
+    s_hist_loaded = true;
+    memset(&s_last_saved, 0, sizeof(s_last_saved));
+    ESP_LOGI(TAG, "play history cleared");
 }
 
 static void start_track_at(int index, bool resume) {
@@ -909,6 +1002,7 @@ static void start_track_at(int index, bool resume) {
     s_pl_index = index;
     if (!resume) {
         memset(&s_info, 0, sizeof(s_info));
+        s_info.fs_id = f->fs_id;
         strlcpy(s_info.name, f->name, sizeof(s_info.name));
         strlcpy(s_info.folder, f->folder, sizeof(s_info.folder));
         s_info.index = index;
@@ -1001,23 +1095,20 @@ bool bp_player_last_label(char *out, size_t cap) {
     return true;
 }
 
-// 开机续播:取回记住的那一页,从记住的曲目开始(找不到就从该页第一首开始)。
-// 返回 1 已开始,0 没有记录,-1 有记录但载入失败。
-static int play_last(void) {
-    last_play_t lp;
-    if (!load_last(&lp)) return 0;
-    s_last_saved = lp;
+// 取回记住的那一页,从记住的曲目开始(找不到就从该页第一首开始)。
+// 返回 1 已开始且找到了该曲目,2 已开始但曲目不在该页,0 载入失败。
+static int play_saved(const last_play_t *lp) {
     bp_list_t *page = malloc(sizeof(bp_list_t));
-    if (!page) return -1;
-    bp_list_req_t req = {.source = (bp_source_t)lp.source, .page = lp.page, .start = lp.start};
-    strlcpy(req.dir, lp.dir, sizeof(req.dir));
-    bool started = false;
+    if (!page) return 0;
+    bp_list_req_t req = {.source = (bp_source_t)lp->source, .page = lp->page, .start = lp->start};
+    strlcpy(req.dir, lp->dir, sizeof(req.dir));
+    int r = 0;
     if (bp_baidu_list_fetch(&req, page) == 0) {
-        int n = 0, index = 0;
+        int n = 0, index = -1;
         for (int i = 0; i < page->count; i++) {
             const bp_file_t *f = &page->files[i];
             if (f->is_dir || f->format == BP_FMT_UNKNOWN) continue;
-            if (f->fs_id == lp.fs_id) index = n;
+            if (f->fs_id == lp->fs_id) index = n;
             s_playlist[n++] = *f;
         }
         if (n) {
@@ -1025,13 +1116,50 @@ static int play_last(void) {
             s_pl_req = req;
             s_pl_has_more = page->has_more;
             s_pl_next_start = page->next_start;
-            start_track(index);
-            started = true;
+            r = index >= 0 ? 1 : 2;
+            start_track(index >= 0 ? index : 0);
         }
     }
     free(page);
-    ESP_LOGI(TAG, "resume last folder %s: %s", lp.dir, started ? "playing" : "unavailable");
-    return started ? 1 : -1;
+    ESP_LOGI(TAG, "reload %s page %d: %s", lp->dir, lp->page,
+             r == 1 ? "playing" : r == 2 ? "track gone, playing page" : "unavailable");
+    return r;
+}
+
+// 开机续播。返回 1 已开始,0 没有记录,-1 有记录但载入失败。
+static int play_last(void) {
+    last_play_t lp;
+    if (!load_last(&lp)) return 0;
+    s_last_saved = lp;
+    return play_saved(&lp) ? 1 : -1;
+}
+
+// 从播放记录播放:先拆掉当前流水线腾出内存,再载入那一页。
+static void play_history(uint64_t fs_id) {
+    hist_entry_t *e = malloc(sizeof(*e));
+    if (!e) {
+        set_state(BP_PLAY_ERROR, "内存不足");
+        return;
+    }
+    if (!hist_find(fs_id, e)) {
+        free(e);
+        bp_ui_toast("没有找到这条记录");
+        return;
+    }
+    stop_pipeline();
+    s_suspended = false;
+    portENTER_CRITICAL(&s_mux);
+    memset(&s_info, 0, sizeof(s_info));   // 载入期间播放页显示这首的名字
+    s_info.fs_id = fs_id;
+    strlcpy(s_info.name, e->name, sizeof(s_info.name));
+    strlcpy(s_info.folder, e->folder, sizeof(s_info.folder));
+    s_info.state = BP_PLAY_RESOLVING;
+    portEXIT_CRITICAL(&s_mux);
+    s_pl_count = 0;   // 载入失败时 OK 不再重播上一份列表里的曲目
+    int r = play_saved(&e->pos);
+    free(e);
+    if (r == 0) set_state(BP_PLAY_ERROR, "记录暂时无法载入");
+    else if (r == 2) bp_ui_toast("找不到原曲，播放该页");
 }
 
 static void finish_idle(void) {
@@ -1089,6 +1217,17 @@ static void ctrl_task(void *arg) {
                     if (r < 0) set_state(BP_PLAY_ERROR, "上次的目录暂时无法载入");
                     else if (r == 0) finish_idle();
                 }
+                break;
+            case CMD_PLAY_HISTORY: {
+                portENTER_CRITICAL(&s_mux);
+                uint64_t id = s_pending_hist_id;
+                portEXIT_CRITICAL(&s_mux);
+                consecutive_failures = 0;
+                play_history(id);
+                break;
+            }
+            case CMD_FORGET:
+                forget_all();
                 break;
             case CMD_STOP:
                 stop_pipeline();
@@ -1191,6 +1330,40 @@ void bp_player_next(void) { post(CMD_NEXT, 0, NULL); }
 void bp_player_prev(void) { post(CMD_PREV, 0, NULL); }
 void bp_player_stop(void) { post(CMD_STOP, 0, NULL); }
 void bp_player_play_last(void) { post(CMD_PLAY_LAST, 0, NULL); }
+void bp_player_forget(void) { post(CMD_FORGET, 0, NULL); }
+
+int bp_player_play_history(uint64_t fs_id) {
+    portENTER_CRITICAL(&s_mux);
+    s_pending_hist_id = fs_id;
+    portEXIT_CRITICAL(&s_mux);
+    post(CMD_PLAY_HISTORY, 0, NULL);
+    return 0;
+}
+
+int bp_player_history(bp_history_item_t *out, int max) {
+    if (!out || max <= 0) return 0;
+    hist_entry_t *e = malloc(sizeof(*e));
+    if (!e) return 0;
+    nvs_handle_t h;
+    if (nvs_open(LAST_NS, NVS_READONLY, &h) != ESP_OK) {
+        free(e);
+        return 0;
+    }
+    uint32_t seqs[BP_HISTORY_MAX];
+    int order[BP_HISTORY_MAX];
+    for (int i = 0; i < BP_HISTORY_MAX; i++) seqs[i] = hist_read(h, i, e) ? e->seq : 0;
+    int n = bp_history_order(seqs, BP_HISTORY_MAX, order), count = 0;
+    for (int k = 0; k < n && count < max; k++) {
+        if (!hist_read(h, order[k], e)) continue;   // 读取间隙被改写:跳过
+        out[count].fs_id = e->pos.fs_id;
+        strlcpy(out[count].name, e->name, sizeof(out[count].name));
+        strlcpy(out[count].folder, e->folder, sizeof(out[count].folder));
+        count++;
+    }
+    nvs_close(h);
+    free(e);
+    return count;
+}
 
 void bp_player_set_volume(uint8_t volume) {
     g_bp.volume = volume > 100 ? 100 : volume;

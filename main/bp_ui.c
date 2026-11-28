@@ -1,7 +1,7 @@
 // main/bp_ui.c —— 百度网盘随身听界面(240x320 竖屏,圆角屏)。
 //
 // 常用页面(播放、列表、设置)在 bp_ui_init 建好,切页只切换 HIDDEN;不常用的页面
-// (绑定、配网、无线网络、账号、亮度、关于、播放界面选择)进入时创建、离开时删除,
+// (绑定、配网、无线网络、账号、亮度、关于、播放界面选择、播放记录)进入时创建、离开时删除,
 // 播放页也只建当前皮肤 —— 界面全部常驻约 49 KB,会挤掉播放时解码器需要的内存。
 // 状态栏与提示条放在 lv_layer_top(),各页共用。
 // 动态内容由 200 ms 的 lv_timer 刷新(运行在 LVGL 任务内,已持有锁)。
@@ -20,6 +20,7 @@
 #include "lvgl.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 LV_FONT_DECLARE(bp_font_16);
@@ -41,6 +42,9 @@ LV_FONT_DECLARE(bp_font_24);
 #define MENU_ROWS 5          // 设置菜单一屏显示的行数
 #define TOAST_MS 2200
 #define ANIM_MS 50           // 磁带界面动画周期
+#define HIST_ROWS 4          // 播放记录一屏显示的条数(每条两行:曲名 + 文件夹)
+#define HIST_ROW_H 54
+#define HIST_TOP 72
 
 static lv_obj_t *s_pages[BP_PAGE_COUNT];
 static bp_page_t s_page = BP_PAGE_PLAYER;
@@ -88,6 +92,13 @@ static bool s_acct_armed;
 
 // 亮度页
 static lv_obj_t *s_bri_bars[BP_BRIGHTNESS_LEVELS], *s_bri_value;
+
+// 播放记录页:进入时从 NVS 读出记录,离开时释放
+static bp_history_item_t *s_hist;
+static int s_hist_count;
+static lv_obj_t *s_hist_sub, *s_hist_msg;
+static lv_obj_t *s_hist_rows[HIST_ROWS], *s_hist_icons[HIST_ROWS];
+static lv_obj_t *s_hist_names[HIST_ROWS], *s_hist_dirs[HIST_ROWS];
 
 // 配网热点页
 static lv_obj_t *s_ap_qr, *s_ap_ssid, *s_ap_steps, *s_ap_title;
@@ -277,11 +288,11 @@ static void build_auth(void) {
 }
 
 static const char *const MENU_ICONS[BP_MENU_COUNT] = {
-    LV_SYMBOL_AUDIO, LV_SYMBOL_DIRECTORY, LV_SYMBOL_IMAGE, LV_SYMBOL_EYE_OPEN,
+    LV_SYMBOL_AUDIO, LV_SYMBOL_DIRECTORY, LV_SYMBOL_LOOP, LV_SYMBOL_IMAGE, LV_SYMBOL_EYE_OPEN,
     LV_SYMBOL_WIFI, LV_SYMBOL_DRIVE, LV_SYMBOL_LIST, LV_SYMBOL_LEFT,
 };
 static const char *const MENU_TEXTS[BP_MENU_COUNT] = {
-    "全部音频", "浏览网盘", "播放界面", "屏幕亮度", "无线网络", "网盘账号", "关于与按键", "返回",
+    "全部音频", "浏览网盘", "播放记录", "播放界面", "屏幕亮度", "无线网络", "网盘账号", "关于与按键", "返回",
 };
 
 static void build_settings(void) {
@@ -453,11 +464,41 @@ static void build_about(void) {
     lv_obj_align(ver, LV_ALIGN_TOP_MID, 0, 270);
 }
 
+// 播放记录:每条两行(曲名、所在文件夹),正在播放的那条用播放图标标出。
+static void build_history(void) {
+    lv_obj_t *p = s_pages[BP_PAGE_RECENT] = page();
+    lv_obj_t *title = label(p, &bp_font_16, COL_ACCENT, "播放记录");
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 30);
+    s_hist_sub = label(p, &bp_font_16, COL_MUTED, "");
+    lv_obj_align(s_hist_sub, LV_ALIGN_TOP_MID, 0, 48);
+    for (int i = 0; i < HIST_ROWS; i++) {
+        s_hist_rows[i] = box(p, 12, HIST_TOP + i * HIST_ROW_H, 216, HIST_ROW_H - 6, COL_BG, 12);
+        s_hist_icons[i] = label(s_hist_rows[i], &lv_font_montserrat_14, COL_MUTED, "");
+        lv_obj_align(s_hist_icons[i], LV_ALIGN_LEFT_MID, 12, 0);
+        s_hist_names[i] = label(s_hist_rows[i], &bp_font_16, COL_TEXT, "");
+        one_line(s_hist_names[i], 170);
+        lv_obj_set_pos(s_hist_names[i], 36, 4);
+        s_hist_dirs[i] = label(s_hist_rows[i], &bp_font_16, COL_MUTED, "");
+        one_line(s_hist_dirs[i], 170);
+        lv_obj_set_pos(s_hist_dirs[i], 36, 25);
+    }
+    s_hist_msg = label(p, &bp_font_16, COL_MUTED, "");
+    lv_obj_set_width(s_hist_msg, 200);
+    lv_obj_set_style_text_align(s_hist_msg, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(s_hist_msg, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_align(s_hist_msg, LV_ALIGN_CENTER, 0, 0);
+
+    s_hist = malloc(sizeof(bp_history_item_t) * BP_HISTORY_MAX);
+    s_hist_count = s_hist ? bp_player_history(s_hist, BP_HISTORY_MAX) : 0;
+    if (s_sel[BP_PAGE_RECENT] >= s_hist_count) s_sel[BP_PAGE_RECENT] = 0;
+}
+
 typedef void (*page_builder_t)(void);
 static const page_builder_t LAZY_BUILDERS[BP_PAGE_COUNT] = {
     [BP_PAGE_AUTH] = build_auth, [BP_PAGE_WIFI] = build_wifi, [BP_PAGE_WIFI_AP] = build_wifi_ap,
     [BP_PAGE_ACCOUNT] = build_account, [BP_PAGE_ABOUT] = build_about,
     [BP_PAGE_BRIGHTNESS] = build_brightness, [BP_PAGE_SKIN] = build_skin,
+    [BP_PAGE_RECENT] = build_history,
 };
 
 // ---- 刷新 -------------------------------------------------------------------------
@@ -639,6 +680,48 @@ static void refresh_auth(void) {
     lv_obj_set_y(s_auth_hint, ready ? 262 : 140);
 }
 
+static void refresh_history(void) {
+    char buf[24];
+    if (s_hist_count) snprintf(buf, sizeof(buf), "最近 %d 首", s_hist_count);
+    else buf[0] = 0;
+    set_text_if(s_hist_sub, buf);
+    if (!s_hist_count) {
+        set_text_if(s_hist_msg, s_hist ? "还没有播放记录\n播放过的曲目会出现在这里" : "内存不足");
+        lv_obj_remove_flag(s_hist_msg, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_hist_msg, LV_OBJ_FLAG_HIDDEN);
+    }
+    bp_player_info_t pi;
+    bp_player_get_info(&pi);
+    int sel = s_sel[BP_PAGE_RECENT];
+    int first = sel - HIST_ROWS / 2;
+    if (first > s_hist_count - HIST_ROWS) first = s_hist_count - HIST_ROWS;
+    if (first < 0) first = 0;
+    for (int i = 0; i < HIST_ROWS; i++) {
+        int item = first + i;
+        if (item >= s_hist_count) {
+            lv_obj_add_flag(s_hist_rows[i], LV_OBJ_FLAG_HIDDEN);
+            continue;
+        }
+        lv_obj_remove_flag(s_hist_rows[i], LV_OBJ_FLAG_HIDDEN);
+        const bp_history_item_t *h = &s_hist[item];
+        bool on = item == sel;
+        bool current = pi.fs_id && pi.fs_id == h->fs_id;
+        set_text_if(s_hist_icons[i], current ? (pi.state == BP_PLAY_PAUSED ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY)
+                                             : LV_SYMBOL_AUDIO);
+        set_text_if(s_hist_names[i], h->name);
+        set_text_if(s_hist_dirs[i], h->folder[0] ? h->folder : "我的网盘");
+        lv_obj_set_style_bg_color(s_hist_rows[i], lv_color_hex(on ? COL_SURFACE2 : COL_BG), 0);
+        lv_obj_set_style_border_color(s_hist_rows[i], lv_color_hex(COL_ACCENT), 0);
+        lv_obj_set_style_border_width(s_hist_rows[i], on ? 1 : 0, 0);
+        lv_obj_set_style_text_color(s_hist_icons[i], lv_color_hex(current ? COL_ACCENT : COL_MUTED), 0);
+        lv_obj_set_style_text_color(s_hist_names[i], lv_color_hex(current ? COL_ACCENT : COL_TEXT), 0);
+        // 选中条的曲名过长时滚动显示,其余省略号。
+        lv_label_long_mode_t mode = on ? LV_LABEL_LONG_MODE_SCROLL_CIRCULAR : LV_LABEL_LONG_MODE_DOTS;
+        if (lv_label_get_long_mode(s_hist_names[i]) != mode) lv_label_set_long_mode(s_hist_names[i], mode);
+    }
+}
+
 static void refresh_brightness(void) {
     int level = g_bp.brightness;
     for (int i = 0; i < BP_BRIGHTNESS_LEVELS; i++)
@@ -653,7 +736,7 @@ static void refresh_settings(void) {
     snprintf(bri, sizeof(bri), "%d / %d", g_bp.brightness, BP_BRIGHTNESS_LEVELS);
     if (g_bp.wifi_up) bp_wifi_get_ssid(ssid, sizeof(ssid));
     const char *vals[BP_MENU_COUNT] = {
-        "", "", BP_SKIN_NAMES[g_bp.skin], bri,
+        "", "", "", BP_SKIN_NAMES[g_bp.skin], bri,
         g_bp.wifi_up ? ssid : "未连接", bp_baidu_state() == BP_BD_READY ? "已绑定" : "未绑定", "", "",
     };
     int sel = s_sel[BP_PAGE_SETTINGS];
@@ -787,6 +870,7 @@ static void ui_timer_cb(lv_timer_t *t) {
         case BP_PAGE_WIFI_AP: refresh_wifi_ap(); break;
         case BP_PAGE_BRIGHTNESS: refresh_brightness(); break;
         case BP_PAGE_SKIN: refresh_skin(); break;
+        case BP_PAGE_RECENT: refresh_history(); break;
         default: break;
     }
 }
@@ -823,6 +907,11 @@ void bp_ui_goto(bp_page_t page) {
         if (LAZY_BUILDERS[s_page]) {   // 不常用页面:离开即删除,释放内存
             lv_obj_delete(s_pages[s_page]);
             s_pages[s_page] = NULL;
+            if (s_page == BP_PAGE_RECENT) {
+                free(s_hist);
+                s_hist = NULL;
+                s_hist_count = 0;
+            }
         } else {
             lv_obj_add_flag(s_pages[s_page], LV_OBJ_FLAG_HIDDEN);
         }
@@ -842,6 +931,7 @@ void bp_ui_goto(bp_page_t page) {
         case BP_PAGE_WIFI_AP: refresh_wifi_ap(); break;
         case BP_PAGE_BRIGHTNESS: refresh_brightness(); break;
         case BP_PAGE_SKIN: refresh_skin(); break;
+        case BP_PAGE_RECENT: refresh_history(); break;
         default: break;
     }
 }
@@ -858,7 +948,8 @@ void bp_ui_toast(const char *text) {
 void bp_ui_move(int delta) {
     int count = s_page == BP_PAGE_SETTINGS ? BP_MENU_COUNT :
                 s_page == BP_PAGE_SKIN ? BP_SKIN_COUNT :
-                s_page == BP_PAGE_LIST ? s_list_rows : 0;
+                s_page == BP_PAGE_LIST ? s_list_rows :
+                s_page == BP_PAGE_RECENT ? s_hist_count : 0;
     if (count <= 0) return;
     int sel = s_sel[s_page] + delta;
     // 单步循环;大步(长按)夹到两端。
@@ -910,6 +1001,14 @@ bp_row_kind_t bp_ui_list_row(int *file_index) {
 }
 
 void bp_ui_list_reset_sel(void) { s_sel[BP_PAGE_LIST] = 0; }
+
+bool bp_ui_history_selected(uint64_t *fs_id) {
+    if (s_page != BP_PAGE_RECENT || !s_hist_count) return false;
+    int sel = s_sel[BP_PAGE_RECENT];
+    if (sel < 0 || sel >= s_hist_count) return false;
+    if (fs_id) *fs_id = s_hist[sel].fs_id;
+    return true;
+}
 
 void bp_ui_set_onboarding(bool on) {
     s_onboarding = on;

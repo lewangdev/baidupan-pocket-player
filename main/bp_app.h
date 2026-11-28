@@ -70,6 +70,7 @@ typedef enum {
     BP_PAGE_WIFI_AP,      // SoftAP 网页配网
     BP_PAGE_BRIGHTNESS,   // 屏幕亮度(5 档)
     BP_PAGE_SKIN,         // 播放界面选择(经典 / 磁带)
+    BP_PAGE_RECENT,       // 播放记录(最近播放的曲目)
     BP_PAGE_COUNT,
 } bp_page_t;
 
@@ -89,6 +90,7 @@ extern const char *const BP_SKIN_NAMES[BP_SKIN_COUNT];
 typedef enum {
     BP_MENU_ALL_AUDIO = 0,
     BP_MENU_BROWSE,
+    BP_MENU_HISTORY,
     BP_MENU_SKIN,
     BP_MENU_BRIGHTNESS,
     BP_MENU_WIFI,
@@ -131,7 +133,15 @@ typedef struct {
     const char *fmt;       // "MP3" / "M4A" / "AAC" / "WAV",未知为 NULL
     const char *error;     // BP_PLAY_ERROR 时的中文原因
     char folder[BP_FOLDER_MAX];
+    uint64_t fs_id;        // 当前曲目;0 = 没有
 } bp_player_info_t;
+
+// 播放记录中的一条(显示用)。
+typedef struct {
+    uint64_t fs_id;
+    char name[BP_NAME_MAX];
+    char folder[BP_FOLDER_MAX];
+} bp_history_item_t;
 
 typedef struct {
     volatile bool wifi_up;
@@ -165,6 +175,7 @@ void bp_ui_reel_kick(int dir);                  // 磁带界面:长按切歌时�
 void bp_ui_volume_feedback(void);               // 音量变化的界面反馈
 bp_row_kind_t bp_ui_list_row(int *file_index);  // 列表页选中行
 void bp_ui_list_reset_sel(void);
+bool bp_ui_history_selected(uint64_t *fs_id);   // 播放记录页选中的曲目;没有记录返回 false
 void bp_ui_account_arm(bool armed);             // 账号页“再按一次确认退出”
 void bp_ui_set_onboarding(bool on);             // 设置向导中:配网/绑定页显示“第N步”标题
 // ---- 百度网盘 ----------------------------------------------------------------
@@ -197,8 +208,13 @@ void bp_player_wait_released(int timeout_ms);
 void bp_player_next(void);
 void bp_player_prev(void);
 void bp_player_stop(void);
-void bp_player_play_last(void);
-bool bp_player_last_label(char *out, size_t cap);  // 上次播放的目录名(全部音频时为“全部音频”);无记录返回 false     // 开机续播:从上次播放的目录(和曲目)开始;没有记录时不动作
+void bp_player_play_last(void);     // 开机续播:从上次播放的目录(和曲目)开始;没有记录时不动作
+bool bp_player_last_label(char *out, size_t cap);  // 上次播放的目录名(全部音频时为“全部音频”);无记录返回 false
+// 播放记录:最近播放的 BP_HISTORY_MAX 首,从新到旧写入 out,返回条数(任意任务可调用,读 NVS)。
+int  bp_player_history(bp_history_item_t *out, int max);
+// 重新载入该记录所在的那一页并从这首开始播放。0=已派发。
+int  bp_player_play_history(uint64_t fs_id);
+void bp_player_forget(void);        // 清除播放记录与开机续播位置(退出网盘账号时)
 void bp_player_set_volume(uint8_t volume);
 void bp_player_get_info(bp_player_info_t *out);
 bool bp_player_active(void);        // 有曲目在缓冲/播放/暂停

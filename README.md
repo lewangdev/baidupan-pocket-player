@@ -55,19 +55,27 @@
 | Player (start screen) | Volume ±10 | Play / pause (opens *All audio* if nothing is loaded) | Open Settings | Previous / next track |
 | Settings menu | Select | Open | Back to the player | — |
 | List | Select | Open folder / play / page | Parent folder / Settings | Move 5 rows |
+| Play history | Select | Play that track again | Back to Settings | — |
 | Player skin | Classic, Tape, Bluey or Peppa (2×2 grid) | Apply (saved) | Back to Settings | — |
 | Brightness | Level 1–5 (default 3, saved) | — | Back to Settings | — |
 | Wi-Fi | — | Start setup hotspot | Back to Settings | — |
 
-The Settings menu holds *All audio*, *Browse*, *Player skin*, *Brightness*, *Wi-Fi*, *Netdisk account*,
+The Settings menu holds *All audio*, *Browse*, *Play history*, *Player skin*, *Brightness*, *Wi-Fi*, *Netdisk account*,
 *About* and *Back* (returns to the player, like a long OK). The **Tape** skin shows two spinning reels (the emptier reel spins faster), black and white
 waveforms on the tape, and a fish cut in two whose swaying head and tail are joined by live
 sound-wave bars; the **Classic** skin is the progress ring. The **Bluey** and **Peppa** skins are tape
 variants whose reels are spinning fan-drawn character faces (a blue and an orange pup; a pink pig).
 
 **Resume on boot.** The player remembers the folder (or *All audio*) and the track you last played. At the
-next power-on it shows “正在连接网络…” and then “正在载入上次播放…” with the folder name on the player page, and
+next power-on the player page shows that it is connecting to the network, then that it is loading the last
+playback with the folder name, and
 starts that track again once Wi-Fi is up. If the folder is gone, it says so and stays on the player.
+
+**Play history.** Settings → *Play history* lists the last 8 tracks you started, newest first, each with
+its folder; the track now playing has a play icon. OK reloads the list page that track came from and plays
+it from the start, then continues through that folder as usual. If the track has moved off that page, the
+page plays from its first track. Playing a track again moves it to the top. Signing out of the Netdisk
+account clears the history and the resume position.
 
 ## Supported audio
 

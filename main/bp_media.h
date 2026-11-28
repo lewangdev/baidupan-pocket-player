@@ -102,3 +102,12 @@ int bp_brightness_step(int level, int delta);
 
 // 播放列表索引移动。wrap=false 时越界返回 -1。
 int bp_playlist_move(int current, int count, int delta, bool wrap);
+
+// 播放记录:固定 BP_HISTORY_MAX 个槽位,每槽带递增序号 seq(0 = 空槽)。
+#define BP_HISTORY_MAX 8
+// 写入哪个槽:已有同一曲目(id)就复用它,否则用第一个空槽,再否则覆盖最旧的。
+int bp_history_slot(const uint64_t *ids, const uint32_t *seqs, int n, uint64_t id);
+// 下一个序号:比现有最大值大 1(从 1 开始,不会回到 0)。
+uint32_t bp_history_next_seq(const uint32_t *seqs, int n);
+// 把非空槽按从新到旧写入 order,返回条数。
+int bp_history_order(const uint32_t *seqs, int n, int *order);

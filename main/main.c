@@ -4,8 +4,9 @@
 //   播放页    OK=播放/暂停(还没有曲目时打开“全部音频”)  长按OK=进入设置
 //             上/下=音量  长按上/下=上一首/下一首
 //   设置菜单  上/下=选择  OK=进入  长按OK=回到播放页
-//             (全部音频 / 浏览网盘 / 播放界面 / 屏幕亮度 / 无线网络 / 网盘账号 / 关于与按键)
+//             (全部音频 / 浏览网盘 / 播放记录 / 播放界面 / 屏幕亮度 / 无线网络 / 网盘账号 / 关于与按键)
 //   列表      上/下=选择(长按 ±5)  OK=打开文件夹/播放/翻页  长按OK=上一级/设置
+//   播放记录  上/下=选择  OK=从这首接着播(载入它所在的那一页)  长按OK=返回设置
 //   播放界面  上/下=经典或磁带  OK=应用(保存)  长按OK=返回设置
 //   屏幕亮度  上/下=调节 5 档(立即生效并保存,默认 3)  长按OK=返回设置
 //   无线网络  OK=开启配网热点  长按OK=返回设置
@@ -404,6 +405,13 @@ static void handle_input(const input_event_t *in) {
                     case BP_MENU_BROWSE:
                         if (require_auth()) open_list(BP_SRC_DIR, "/");
                         break;
+                    case BP_MENU_HISTORY:
+                        if (bsp_lvgl_lock(500)) {
+                            bp_ui_set_selected(BP_PAGE_RECENT, 0);
+                            bp_ui_goto(BP_PAGE_RECENT);
+                            bsp_lvgl_unlock();
+                        }
+                        break;
                     case BP_MENU_SKIN:
                         if (bsp_lvgl_lock(500)) {
                             bp_ui_set_selected(BP_PAGE_SKIN, g_bp.skin);
@@ -430,6 +438,20 @@ static void handle_input(const input_event_t *in) {
             }
             break;
 
+        case BP_PAGE_RECENT:
+            if (ok && lng) go(BP_PAGE_SETTINGS);
+            else if ((up || down) && click) ui_move(up ? -1 : 1);
+            else if (ok && click) {
+                uint64_t fs_id = 0;
+                bool has = false;
+                if (bsp_lvgl_lock(500)) {
+                    has = bp_ui_history_selected(&fs_id);
+                    bsp_lvgl_unlock();
+                }
+                if (has && require_auth() && bp_player_play_history(fs_id) == 0) go(BP_PAGE_PLAYER);
+            }
+            break;
+
         case BP_PAGE_ACCOUNT:
             if (ok && lng) go(BP_PAGE_SETTINGS);
             else if (ok && click) {
@@ -441,7 +463,12 @@ static void handle_input(const input_event_t *in) {
                 } else {
                     s_logout_armed = false;
                     bp_player_stop();
-                    bp_ui_toast(bp_baidu_logout() == 0 ? "已退出网盘账号" : "退出失败");
+                    if (bp_baidu_logout() == 0) {
+                        bp_player_forget();   // 播放记录属于这个账号,一并清除
+                        bp_ui_toast("已退出网盘账号");
+                    } else {
+                        bp_ui_toast("退出失败");
+                    }
                     if (bsp_lvgl_lock(500)) { bp_ui_account_arm(false); bsp_lvgl_unlock(); }
                 }
             } else if ((up || down) && click && s_logout_armed) {
